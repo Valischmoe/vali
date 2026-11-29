@@ -42,6 +42,18 @@
         <div class="macros" id="macros"></div>
       </div>
 
+      <div class="card water">
+        <div class="meal-head">
+          <h3>💧 Wasser</h3>
+          <span class="muted" id="water-text"></span>
+        </div>
+        <div class="glasses" id="glasses"></div>
+        <div class="row">
+          <button class="btn" id="water-minus" aria-label="Ein Glas weniger">−</button>
+          <button class="btn water-add" id="water-plus">+ 1 Glas (250 ml)</button>
+        </div>
+      </div>
+
       <div id="meals"></div>
     </section>
 
@@ -66,7 +78,10 @@
     <section id="view-settings" class="view">
       <form class="card" id="goals-form">
         <h2>Tagesziele</h2>
-        <label>Kalorien (kcal)<input type="number" name="kcal" min="500" max="10000" required></label>
+        <div class="grid2">
+          <label>Kalorien (kcal)<input type="number" name="kcal" min="500" max="10000" required></label>
+          <label>Wasser (ml)<input type="number" name="water" min="250" max="10000" step="250"></label>
+        </div>
         <div class="grid3">
           <label>Eiweiß (g)<input type="number" name="protein" min="0" max="1000"></label>
           <label>Kohlenh. (g)<input type="number" name="carbs" min="0" max="2000"></label>
@@ -74,6 +89,13 @@
         </div>
         <button class="btn primary" type="submit">Speichern</button>
       </form>
+
+      <div class="card">
+        <h2>Meine Gerichte</h2>
+        <p class="muted small">Gerichte aus mehreren Zutaten, die du dann mit einem Tipp als Portion einträgst.</p>
+        <ul id="recipe-list" class="simple-list"></ul>
+        <button class="add-btn" id="new-recipe">+ Neues Gericht</button>
+      </div>
 
       <form class="card" id="calc-form">
         <h2>Bedarf berechnen</h2>
@@ -111,7 +133,7 @@
 
       <div class="card">
         <h2>Daten</h2>
-        <p class="muted small">Alles wird nur lokal in diesem Browser gespeichert.</p>
+        <p class="muted small">Alles wird nur lokal in diesem Browser gespeichert. Für die Online-Suche und den Barcode-Scanner werden nur Suchbegriff bzw. Barcode an Open Food Facts gesendet.</p>
         <div class="row wrap">
           <button class="btn" id="export-btn">Exportieren</button>
           <label class="btn file-btn">Importieren<input type="file" id="import-file" accept="application/json" hidden></label>
@@ -131,18 +153,38 @@
   <dialog id="entry-dialog">
     <form method="dialog" id="entry-form">
       <h2 id="entry-title">Hinzufügen</h2>
-      <div class="segmented" id="mode-switch">
-        <button type="button" data-mode="food" class="active">Lebensmittel</button>
-        <button type="button" data-mode="manual">Manuell</button>
+      <div class="segmented three" id="mode-switch">
+        <button type="button" data-mode="food" class="active">🔍 Suchen</button>
+        <button type="button" data-mode="scan">📷 Scannen</button>
+        <button type="button" data-mode="manual">✏️ Manuell</button>
       </div>
 
       <div id="mode-food">
-        <input type="search" id="food-search" placeholder="Suchen, z. B. Apfel" autocomplete="off">
+        <input type="search" id="food-search" placeholder="Suchen, z. B. Apfel oder Skyr" autocomplete="off" enterkeyhint="search">
         <ul id="food-results" class="food-results"></ul>
-        <div id="food-picked" hidden>
-          <p class="picked-name" id="picked-name"></p>
-          <label>Menge (g / ml)<input type="number" id="food-amount" min="1" max="5000" value="100"></label>
-          <p class="muted" id="picked-preview"></p>
+        <div id="food-picked" class="picked" hidden>
+          <div class="picked-head">
+            <div>
+              <p class="picked-name" id="picked-name"></p>
+              <p class="muted small" id="picked-sub"></p>
+            </div>
+            <button type="button" class="fav-btn" id="fav-btn" aria-pressed="false" title="Als Favorit merken">☆</button>
+          </div>
+          <label><span id="amount-label">Menge (g / ml)</span><input type="number" id="food-amount" min="0.1" max="5000" step="any" value="100"></label>
+          <div class="chips" id="amount-chips"></div>
+          <p class="preview" id="picked-preview"></p>
+        </div>
+      </div>
+
+      <div id="mode-scan" hidden>
+        <div class="scan-box">
+          <video id="scan-video" playsinline muted></video>
+          <div class="scan-line"></div>
+        </div>
+        <p class="muted small" id="scan-status"></p>
+        <div class="row">
+          <input type="text" id="barcode-input" inputmode="numeric" placeholder="Barcode eintippen" autocomplete="off">
+          <button type="button" class="btn" id="barcode-btn">Suchen</button>
         </div>
       </div>
 
@@ -161,6 +203,26 @@
       <!-- Primärer Button zuerst im DOM, damit Enter "Hinzufügen" auslöst -->
       <div class="row end reverse">
         <button class="btn primary" id="entry-submit" value="ok">Hinzufügen</button>
+        <button class="btn" value="cancel" formnovalidate>Abbrechen</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Gericht anlegen/bearbeiten -->
+  <dialog id="recipe-dialog">
+    <form method="dialog" id="recipe-form">
+      <h2 id="recipe-title">Neues Gericht</h2>
+      <div class="grid2 recipe-head">
+        <label>Name<input type="text" name="rname" maxlength="80" placeholder="z. B. Mein Müsli"></label>
+        <label>Portionen<input type="number" name="portions" min="1" max="50" step="1" value="1"></label>
+      </div>
+      <label>Zutat hinzufügen<input type="search" id="recipe-search" placeholder="Suchen …" autocomplete="off" enterkeyhint="search"></label>
+      <ul id="recipe-results" class="food-results"></ul>
+      <ul id="recipe-items" class="recipe-items"></ul>
+      <p class="preview" id="recipe-total"></p>
+      <p class="error" id="recipe-error"></p>
+      <div class="row end reverse">
+        <button class="btn primary" value="ok">Speichern</button>
         <button class="btn" value="cancel" formnovalidate>Abbrechen</button>
       </div>
     </form>

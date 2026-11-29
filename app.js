@@ -1,6 +1,10 @@
 "use strict";
 
 const STORAGE_KEY = "kalorien-tracker-v1";
+const OFF_URL = "https://world.openfoodfacts.org";
+const OFF_FIELDS = "code,product_name,product_name_de,brands,nutriments,serving_quantity";
+const ZXING_URL = "https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm";
+const GLASS_ML = 250;
 const MEALS = [
   { id: "breakfast", label: "Frühstück", icon: "🌅" },
   { id: "lunch", label: "Mittagessen", icon: "🍽️" },
@@ -16,21 +20,26 @@ const MACROS = [
 // ---------- Zustand ----------
 function defaultState() {
   return {
-    goals: { kcal: 2000, protein: 120, carbs: 230, fat: 65 },
-    entries: {},      // { "YYYY-MM-DD": [ {id, meal, name, kcal, protein, carbs, fat, amount?} ] }
-    customFoods: [],  // [{name, kcal, protein, carbs, fat}] pro 100 g
+    goals: { kcal: 2000, protein: 120, carbs: 230, fat: 65, water: 2500 },
+    entries: {},      // { "YYYY-MM-DD": [ {id, meal, name, kcal, protein, carbs, fat, amount?, unit?, per100?} ] }
+    customFoods: [],  // eigene Lebensmittel, Werte pro 100 g
+    favorites: [],    // gemerkte Lebensmittel (Kopie der Nährwerte)
+    recipes: [],      // [{id, name, portions, items: [{food, amount}]}]
+    water: {},        // { "YYYY-MM-DD": ml }
     weights: [],      // [{date, kg}]
     profile: null,
   };
 }
 
 function loadState() {
+  const def = defaultState();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultState();
-    return { ...defaultState(), ...JSON.parse(raw) };
+    if (!raw) return def;
+    const data = JSON.parse(raw);
+    return { ...def, ...data, goals: { ...def.goals, ...(data.goals || {}) } };
   } catch {
-    return defaultState();
+    return def;
   }
 }
 
@@ -43,7 +52,8 @@ function save() {
 // ---------- Hilfsfunktionen ----------
 const $ = (sel) => document.querySelector(sel);
 const round = (n, d = 0) => { const f = 10 ** d; return Math.round((Number(n) || 0) * f) / f; };
-const num = (v) => { const n = parseFloat(String(v).replace(",", ".")); return Number.isFinite(n) ? n : 0; };
+const num = (v) => { const n = parseFloat(String(v ?? "").replace(",", ".")); return Number.isFinite(n) ? n : 0; };
+const fmt = (n, d = 0) => round(n, d).toLocaleString("de-AT");
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -70,6 +80,176 @@ function totals(list) {
   }), { kcal: 0, protein: 0, carbs: 0, fat: 0 });
 }
 
+// ---------- Lebensmittel ----------
+// Ein Lebensmittel hat Nährwerte pro `per` Einheiten: 100 (g/ml) oder 1 (Portion, bei Gerichten).
+const perOf = (f) => f.per || 100;
+const sourceOf = (f) => f.source || (f.builtin ? "builtin" : "custom");
+function foodKey(f) {
+  if (f.recipeId) return "r:" + f.recipeId;
+  if (f.code) return "c:" + f.code;
+  return "n:" + f.name.toLowerCase();
+}
+function snapshot(f) {
+  const s = { name: f.name, kcal: num(f.kcal), protein: num(f.protein), carbs: num(f.carbs), fat: num(f.fat) };
+  for (const k of ["per", "source", "builtin", "brand", "code", "serving", "recipeId"]) if (f[k]) s[k] = f[k];
+  return s;
+}
+function nutrientsFor(f, amount) {
+  const x = amount / perOf(f);
+  return { kcal: num(f.kcal) * x, protein: num(f.protein) * x, carbs: num(f.carbs) * x, fat: num(f.fat) * x };
+}
+function uniqFoods(list) {
+  const seen = new Set();
+  return list.filter((f) => { const k = foodKey(f); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+const isFavorite = (f) => state.favorites.some((x) => foodKey(x) === foodKey(f));
+
+function recipeTotals(r) {
+  return r.items.reduce((a, it) => {
+    const n = nutrientsFor(it.food, num(it.amount));
+    return { kcal: a.kcal + n.kcal, protein: a.protein + n.protein, carbs: a.carbs + n.carbs, fat: a.fat + n.fat };
+  }, { kcal: 0, protein: 0, carbs: 0, fat: 0 });
+}
+function recipeFoods() {
+  return state.recipes.map((r) => {
+    const t = recipeTotals(r), p = Math.max(1, num(r.portions));
+    return { name: r.name, recipeId: r.id, per: 1, source: "recipe",
+      kcal: t.kcal / p, protein: t.protein / p, carbs: t.carbs / p, fat: t.fat / p };
+  });
+}
+
+function recentFoods() {
+  const seen = new Map();
+  for (const k of Object.keys(state.entries).sort().reverse()) {
+    for (const e of state.entries[k].slice().reverse()) {
+      if (e.per100 && !seen.has(foodKey(e.per100))) seen.set(foodKey(e.per100), e.per100);
+      if (seen.size >= 10) return [...seen.values()];
+    }
+  }
+  return [...seen.values()];
+}
+
+function localFoods(q, withRecipes) {
+  const recipes = withRecipes ? recipeFoods() : [];
+  // Gerichte immer aktuell berechnen, nicht aus alten Einträgen übernehmen
+  const notRecipe = (f) => !f.recipeId;
+  const favs = state.favorites.filter((f) => withRecipes || notRecipe(f));
+  const recent = recentFoods().filter(notRecipe);
+  const custom = state.customFoods;
+  if (!q) return uniqFoods([...favs.map(refreshRecipe), ...recipes, ...recent, ...custom, ...BUILTIN_FOODS]).slice(0, 30);
+  const ql = q.toLowerCase();
+  return uniqFoods([...recipes, ...favs.map(refreshRecipe), ...recent, ...custom, ...BUILTIN_FOODS])
+    .filter((f) => `${f.name} ${f.brand || ""}`.toLowerCase().includes(ql))
+    .slice(0, 30);
+}
+function refreshRecipe(f) {
+  if (!f.recipeId) return f;
+  return recipeFoods().find((r) => r.recipeId === f.recipeId) || f;
+}
+
+// ---------- Open Food Facts ----------
+function offToFood(p) {
+  if (!p) return null;
+  const n = p.nutriments || {};
+  let kcal = n["energy-kcal_100g"];
+  if (kcal == null && n.energy_100g != null) kcal = num(n.energy_100g) / 4.184;
+  const name = String(p.product_name_de || p.product_name || "").trim();
+  if (!name || kcal == null) return null;
+  const food = {
+    name, source: "online", code: String(p.code || ""),
+    brand: String(p.brands || "").split(",")[0].trim(),
+    kcal: round(num(kcal), 1), protein: round(num(n.proteins_100g), 1),
+    carbs: round(num(n.carbohydrates_100g), 1), fat: round(num(n.fat_100g), 1),
+  };
+  const serving = num(p.serving_quantity);
+  if (serving > 0 && serving < 2000) food.serving = round(serving, 1);
+  return food;
+}
+async function searchOnline(q, signal) {
+  const url = `${OFF_URL}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1`
+    + `&page_size=20&sort_by=unique_scans_n&fields=${OFF_FIELDS}`;
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(res.status);
+  const data = await res.json();
+  return uniqFoods((data.products || []).map(offToFood).filter(Boolean));
+}
+async function lookupBarcode(code) {
+  const res = await fetch(`${OFF_URL}/api/v2/product/${encodeURIComponent(code)}.json?fields=${OFF_FIELDS}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(res.status);
+  const data = await res.json();
+  return data.product ? offToFood({ ...data.product, code }) : null;
+}
+
+// ---------- Such-Komponente (für Eintrag und Gericht) ----------
+function foodItemHTML(f, i) {
+  const src = sourceOf(f);
+  const tag = { custom: "eigenes", online: "online", recipe: "Gericht" }[src];
+  const unit = perOf(f) === 1 ? "Portion" : "100 g";
+  return `<li><button type="button" data-i="${i}">
+    <span class="fname">${isFavorite(f) ? "★ " : ""}${esc(f.name)}${tag ? ` <span class="tag">${tag}</span>` : ""}
+      ${f.brand ? `<span class="muted small brand">${esc(f.brand)}</span>` : ""}</span>
+    <span class="muted nowrap">${fmt(f.kcal)} kcal/${unit}</span></button></li>`;
+}
+
+function attachFoodSearch(input, list, onPick, { withRecipes = true } = {}) {
+  let local = [], online = [], status = "", timer = null, ctrl = null, query = "";
+
+  function render() {
+    const items = [...local, ...online];
+    let html = local.map(foodItemHTML).join("");
+    if (query && !local.length && !online.length && !status) html = `<li class="muted empty">Nichts gefunden – nutze „Manuell“.</li>`;
+    if (online.length || status) {
+      html += `<li class="group">Online · Open Food Facts</li>`;
+      if (status) html += `<li class="muted empty">${status}</li>`;
+      html += online.map((f, j) => foodItemHTML(f, local.length + j)).join("");
+    }
+    list.innerHTML = html;
+    list.onclick = (ev) => {
+      const b = ev.target.closest("button[data-i]");
+      if (b) onPick(items[+b.dataset.i]);
+    };
+    list._first = items[0];
+  }
+
+  function update() {
+    query = input.value.trim();
+    local = localFoods(query, withRecipes);
+    online = []; status = "";
+    clearTimeout(timer); ctrl?.abort();
+    if (query.length >= 3) {
+      status = "Suche läuft …";
+      const c = (ctrl = new AbortController());
+      timer = setTimeout(async () => {
+        try {
+          const found = await searchOnline(query, c.signal);
+          const have = new Set(local.map(foodKey));
+          online = found.filter((f) => !have.has(foodKey(f)));
+          status = online.length ? "" : "Keine weiteren Treffer.";
+        } catch (e) {
+          if (c.signal.aborted) return;
+          status = navigator.onLine === false ? "Offline – Online-Suche nicht verfügbar." : "Online-Suche gerade nicht erreichbar.";
+        }
+        render();
+      }, 450);
+    }
+    render();
+  }
+
+  input.addEventListener("input", update);
+  // Enter wählt den ersten Treffer, statt das Formular abzuschicken
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    if (list._first) onPick(list._first);
+  });
+
+  return {
+    update,
+    clear() { input.value = ""; query = ""; clearTimeout(timer); ctrl?.abort(); list.innerHTML = ""; list._first = null; },
+  };
+}
+
 // ---------- Navigation ----------
 let currentDay = todayKey();
 
@@ -89,6 +269,11 @@ $("#next-day").addEventListener("click", () => { currentDay = addDays(currentDay
 $("#date-label").addEventListener("click", () => { currentDay = todayKey(); renderDiary(); });
 
 // ---------- Tagebuch ----------
+function amountText(e) {
+  if (!e.amount) return "";
+  return e.unit === "Portion" ? `${fmt(e.amount, 1)} ${num(e.amount) === 1 ? "Portion" : "Portionen"}` : `${fmt(e.amount)} g`;
+}
+
 function renderDiary() {
   $("#date-label").textContent = formatDay(currentDay);
   const list = state.entries[currentDay] || [];
@@ -96,44 +281,51 @@ function renderDiary() {
   const goal = state.goals.kcal || 1;
   const left = round(goal - t.kcal);
 
-  $("#remaining").textContent = Math.abs(left);
+  $("#remaining").textContent = fmt(Math.abs(left));
   $("#remaining-label").textContent = left >= 0 ? "kcal übrig" : "kcal zu viel";
-  $("#stat-goal").textContent = round(goal);
-  $("#stat-eaten").textContent = round(t.kcal);
+  $("#stat-goal").textContent = fmt(goal);
+  $("#stat-eaten").textContent = fmt(t.kcal);
 
   const ring = $("#ring-fg");
   const circ = 2 * Math.PI * 52;
-  const pct = Math.min(t.kcal / goal, 1);
   ring.style.strokeDasharray = circ;
-  ring.style.strokeDashoffset = circ * (1 - pct);
+  ring.style.strokeDashoffset = circ * (1 - Math.min(t.kcal / goal, 1));
   ring.classList.toggle("over", left < 0);
 
   $("#macros").innerHTML = MACROS.map((m) => {
     const val = t[m.key], g = state.goals[m.key] || 0;
     const p = g ? Math.min(val / g, 1) * 100 : 0;
     return `<div class="macro">
-      <div class="macro-head"><span>${m.label}</span><span>${round(val)}${g ? ` / ${g}` : ""} g</span></div>
+      <div class="macro-head"><span>${m.label}</span><span>${fmt(val)}${g ? ` / ${fmt(g)}` : ""} g</span></div>
       <div class="bar"><div style="width:${p}%;background:${m.color}"></div></div>
     </div>`;
   }).join("");
 
+  renderWater();
+
+  const yesterday = state.entries[addDays(currentDay, -1)] || [];
   $("#meals").innerHTML = MEALS.map((meal) => {
     const items = list.filter((e) => e.meal === meal.id);
+    const prev = yesterday.filter((e) => e.meal === meal.id);
     const mt = totals(items);
+    const copyBtn = !items.length && prev.length
+      ? `<button class="link-btn" data-copy="${meal.id}">↻ Wie am Vortag übernehmen (${prev.length} ${prev.length === 1 ? "Eintrag" : "Einträge"}, ${fmt(totals(prev).kcal)} kcal)</button>`
+      : "";
     return `<div class="card meal">
       <div class="meal-head">
         <h3>${meal.icon} ${meal.label}</h3>
-        <span class="muted">${round(mt.kcal)} kcal</span>
+        <span class="muted">${fmt(mt.kcal)} kcal</span>
       </div>
       <ul class="entries">
         ${items.map((e) => `<li data-id="${e.id}">
           <button class="entry-main" data-action="edit">
-            <span class="entry-name">${esc(e.name)}${e.amount ? ` <span class="muted">· ${round(e.amount)} g</span>` : ""}</span>
-            <span class="entry-kcal">${round(e.kcal)} kcal</span>
+            <span class="entry-name">${esc(e.name)}${e.amount ? ` <span class="muted">· ${amountText(e)}</span>` : ""}</span>
+            <span class="entry-kcal">${fmt(e.kcal)} kcal</span>
           </button>
           <button class="icon-btn small" data-action="delete" aria-label="Löschen">✕</button>
         </li>`).join("")}
       </ul>
+      ${copyBtn}
       <button class="add-btn" data-meal="${meal.id}">+ Hinzufügen</button>
     </div>`;
   }).join("");
@@ -142,6 +334,14 @@ function renderDiary() {
 $("#meals").addEventListener("click", (ev) => {
   const add = ev.target.closest(".add-btn");
   if (add) return openEntryDialog(add.dataset.meal);
+  const copy = ev.target.closest("[data-copy]");
+  if (copy) {
+    const prev = (state.entries[addDays(currentDay, -1)] || []).filter((e) => e.meal === copy.dataset.copy);
+    const list = state.entries[currentDay] || (state.entries[currentDay] = []);
+    prev.forEach((e) => list.push({ ...e, id: uid() }));
+    save(); renderDiary(); toast("Vom Vortag übernommen");
+    return;
+  }
   const li = ev.target.closest("li[data-id]");
   if (!li) return;
   const action = ev.target.closest("[data-action]")?.dataset.action;
@@ -157,27 +357,58 @@ $("#meals").addEventListener("click", (ev) => {
   }
 });
 
+// ---------- Wasser ----------
+function renderWater() {
+  const ml = num(state.water[currentDay]);
+  const goal = num(state.goals.water) || 2500;
+  const glasses = Math.max(Math.ceil(goal / GLASS_ML), Math.ceil(ml / GLASS_ML));
+  const full = Math.floor(ml / GLASS_ML);
+  $("#water-text").textContent = `${fmt(ml / 1000, 2)} / ${fmt(goal / 1000, 2)} l`;
+  $("#glasses").innerHTML = Array.from({ length: glasses }, (_, i) =>
+    `<button class="glass${i < full ? " full" : ""}${i >= Math.ceil(goal / GLASS_ML) ? " extra" : ""}" data-g="${i + 1}" aria-label="${i + 1} Gläser"></button>`
+  ).join("");
+  $("#water-minus").disabled = ml <= 0;
+  document.querySelector(".card.water").classList.toggle("done", ml >= goal);
+}
+function setWater(ml) {
+  ml = Math.max(0, ml);
+  if (ml) state.water[currentDay] = ml; else delete state.water[currentDay];
+  save(); renderWater();
+}
+$("#water-plus").addEventListener("click", () => setWater(num(state.water[currentDay]) + GLASS_ML));
+$("#water-minus").addEventListener("click", () => setWater(num(state.water[currentDay]) - GLASS_ML));
+$("#glasses").addEventListener("click", (ev) => {
+  const g = ev.target.closest("[data-g]");
+  if (!g) return;
+  const n = +g.dataset.g, cur = Math.floor(num(state.water[currentDay]) / GLASS_ML);
+  setWater((cur === n ? n - 1 : n) * GLASS_ML); // Tippen auf das letzte volle Glas leert es wieder
+});
+
 // ---------- Dialog: Eintrag ----------
 const dialog = $("#entry-dialog");
 const form = $("#entry-form");
 let dlg = { meal: "breakfast", editing: null, mode: "food", picked: null };
 
-function allFoods() { return [...state.customFoods, ...BUILTIN_FOODS]; }
+const entrySearch = attachFoodSearch($("#food-search"), $("#food-results"), (f) => pickFood(f));
 
 function setMode(mode) {
   dlg.mode = mode;
   document.querySelectorAll("#mode-switch button").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
   $("#mode-food").hidden = mode !== "food";
+  $("#mode-scan").hidden = mode !== "scan";
   $("#mode-manual").hidden = mode !== "manual";
+  $("#entry-submit").hidden = mode === "scan";
+  $("#entry-error").textContent = "";
+  if (mode === "scan") startScan(); else stopScan();
 }
 document.querySelectorAll("#mode-switch button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
 function openEntryDialog(meal, entry = null) {
   dlg = { meal, editing: entry, mode: "food", picked: null };
   form.reset();
-  $("#entry-error").textContent = "";
-  $("#food-search").value = "";
+  entrySearch.clear();
   $("#food-picked").hidden = true;
+  $("#barcode-input").value = "";
   const mealLabel = MEALS.find((m) => m.id === meal).label;
   $("#entry-title").textContent = entry ? "Eintrag bearbeiten" : `${mealLabel}: hinzufügen`;
   $("#entry-submit").textContent = entry ? "Speichern" : "Hinzufügen";
@@ -194,84 +425,77 @@ function openEntryDialog(meal, entry = null) {
     form.elements.fat.value = round(entry.fat, 1) || "";
   } else {
     setMode("food");
+    entrySearch.update();
   }
-  renderFoodResults();
   dialog.showModal();
   if (!entry) $("#food-search").focus();
 }
+dialog.addEventListener("close", stopScan);
 
-function renderFoodResults() {
-  const q = $("#food-search").value.trim().toLowerCase();
-  if (dlg.picked && !q) { $("#food-results").innerHTML = ""; return; }
-  // zuletzt verwendete Lebensmittel zuerst, wenn nichts gesucht wird
-  let foods = allFoods();
-  if (q) foods = foods.filter((f) => f.name.toLowerCase().includes(q));
-  else {
-    const recent = recentFoods();
-    foods = [...recent, ...foods.filter((f) => !recent.some((r) => r.name === f.name))];
-  }
-  foods = foods.slice(0, 30);
-  $("#food-results").innerHTML = foods.length
-    ? foods.map((f, i) => `<li><button type="button" data-i="${i}">
-        <span>${esc(f.name)}${f.builtin ? "" : ' <span class="tag">eigenes</span>'}</span>
-        <span class="muted">${round(f.kcal)} kcal/100 g</span></button></li>`).join("")
-    : `<li class="muted empty">Nichts gefunden – nutze „Manuell“.</li>`;
-  $("#food-results").onclick = (ev) => {
-    const b = ev.target.closest("button[data-i]");
-    if (b) pickFood(foods[+b.dataset.i]);
-  };
-}
-$("#food-search").addEventListener("input", renderFoodResults);
-
-function recentFoods() {
-  const seen = new Map();
-  Object.keys(state.entries).sort().reverse().forEach((k) => {
-    state.entries[k].slice().reverse().forEach((e) => {
-      if (e.per100 && !seen.has(e.per100.name)) seen.set(e.per100.name, e.per100);
-    });
-  });
-  return [...seen.values()].slice(0, 8);
-}
-
-function pickFood(food, amount = 100) {
+function pickFood(food, amount) {
+  if (food.recipeId) food = refreshRecipe(food);
+  const portion = perOf(food) === 1;
   dlg.picked = food;
-  $("#food-search").value = "";
-  $("#food-results").innerHTML = "";
+  entrySearch.clear();
   $("#food-picked").hidden = false;
   $("#picked-name").textContent = food.name;
-  $("#food-amount").value = round(amount);
+  $("#picked-sub").textContent = [food.brand, `${fmt(food.kcal)} kcal pro ${portion ? "Portion" : "100 g"}`].filter(Boolean).join(" · ");
+  $("#amount-label").textContent = portion ? "Portionen" : "Menge (g / ml)";
+  $("#food-amount").value = round(amount ?? (portion ? 1 : food.serving || 100), 1);
+
+  const chips = portion ? [[0.5, "½"], [1, "1"], [2, "2"]]
+    : [...(food.serving ? [[food.serving, `1 Portion (${fmt(food.serving)} g)`]] : []), [50, "50 g"], [100, "100 g"], [200, "200 g"]];
+  $("#amount-chips").innerHTML = chips.map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join("");
+  updateFavBtn();
   updatePreview();
-  $("#food-amount").focus();
-  $("#food-amount").select();
 }
+$("#amount-chips").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-v]");
+  if (!b) return;
+  $("#food-amount").value = b.dataset.v;
+  updatePreview();
+});
 function updatePreview() {
   if (!dlg.picked) return;
-  const f = num($("#food-amount").value) / 100, p = dlg.picked;
-  $("#picked-preview").textContent =
-    `${round(p.kcal * f)} kcal · E ${round(p.protein * f, 1)} g · KH ${round(p.carbs * f, 1)} g · F ${round(p.fat * f, 1)} g`;
+  const n = nutrientsFor(dlg.picked, num($("#food-amount").value));
+  $("#picked-preview").innerHTML =
+    `<strong>${fmt(n.kcal)} kcal</strong> · E ${fmt(n.protein, 1)} g · KH ${fmt(n.carbs, 1)} g · F ${fmt(n.fat, 1)} g`;
 }
 $("#food-amount").addEventListener("input", updatePreview);
 
+function updateFavBtn() {
+  const fav = dlg.picked && isFavorite(dlg.picked);
+  $("#fav-btn").textContent = fav ? "★" : "☆";
+  $("#fav-btn").setAttribute("aria-pressed", String(!!fav));
+  $("#fav-btn").title = fav ? "Aus Favoriten entfernen" : "Als Favorit merken";
+}
+$("#fav-btn").addEventListener("click", () => {
+  if (!dlg.picked) return;
+  const k = foodKey(dlg.picked);
+  if (isFavorite(dlg.picked)) state.favorites = state.favorites.filter((f) => foodKey(f) !== k);
+  else state.favorites.unshift(snapshot(dlg.picked));
+  save(); updateFavBtn();
+  toast(isFavorite(dlg.picked) ? "Zu Favoriten hinzugefügt" : "Aus Favoriten entfernt");
+});
+
 form.addEventListener("submit", (ev) => {
-  if (ev.submitter?.value !== "ok") return;
+  if (ev.submitter?.value === "cancel") return;
+  const fail = (msg) => { ev.preventDefault(); $("#entry-error").textContent = msg; };
   let entry;
+  if (dlg.mode === "scan") return fail("Bitte zuerst einen Barcode scannen.");
   if (dlg.mode === "food") {
     const amount = num($("#food-amount").value);
-    if (!dlg.picked) { ev.preventDefault(); $("#entry-error").textContent = "Bitte ein Lebensmittel auswählen."; return; }
-    if (amount <= 0) { ev.preventDefault(); $("#entry-error").textContent = "Bitte eine Menge eingeben."; return; }
-    const p = dlg.picked, f = amount / 100;
-    entry = {
-      name: p.name, amount, kcal: p.kcal * f, protein: p.protein * f, carbs: p.carbs * f, fat: p.fat * f,
-      per100: { name: p.name, kcal: p.kcal, protein: p.protein, carbs: p.carbs, fat: p.fat, builtin: !!p.builtin },
-    };
+    if (!dlg.picked) return fail("Bitte ein Lebensmittel auswählen.");
+    if (amount <= 0) return fail("Bitte eine Menge eingeben.");
+    const p = dlg.picked;
+    entry = { name: p.name, amount, unit: perOf(p) === 1 ? "Portion" : "g", ...nutrientsFor(p, amount), per100: snapshot(p) };
   } else {
     const el = form.elements;
     const name = el.name.value.trim();
-    const kcal = num(el.kcal.value);
-    if (!name || el.kcal.value === "") { ev.preventDefault(); $("#entry-error").textContent = "Name und Kalorien sind Pflicht."; return; }
-    entry = { name, kcal, protein: num(el.protein.value), carbs: num(el.carbs.value), fat: num(el.fat.value) };
+    if (!name || el.kcal.value === "") return fail("Name und Kalorien sind Pflicht.");
+    entry = { name, kcal: num(el.kcal.value), protein: num(el.protein.value), carbs: num(el.carbs.value), fat: num(el.fat.value) };
     if (el.save.checked && !state.customFoods.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
-      state.customFoods.unshift({ name, kcal, protein: entry.protein, carbs: entry.carbs, fat: entry.fat });
+      state.customFoods.unshift({ ...entry });
     }
   }
   const list = state.entries[currentDay] || (state.entries[currentDay] = []);
@@ -283,6 +507,187 @@ form.addEventListener("submit", (ev) => {
   }
   save();
   renderDiary();
+});
+
+// ---------- Barcode-Scanner ----------
+let scan = null;
+const setScanStatus = (t) => { $("#scan-status").textContent = t; };
+
+async function startScan() {
+  stopScan();
+  const session = (scan = { stopped: false, stream: null, controls: null, raf: 0 });
+  const video = $("#scan-video");
+  if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
+    setScanStatus("Kamera ist hier nicht verfügbar. Tippe den Barcode unten ein.");
+    return;
+  }
+  setScanStatus("Kamera wird gestartet …");
+  const constraints = { video: { facingMode: "environment" }, audio: false };
+  try {
+    let detector = null;
+    if ("BarcodeDetector" in window) {
+      try { detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e"] }); } catch { detector = null; }
+    }
+    if (detector) {
+      session.stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (session.stopped) return stopTracks(session);
+      video.srcObject = session.stream;
+      await video.play();
+      setScanStatus("Halte den Barcode vor die Kamera.");
+      const loop = async () => {
+        if (session.stopped) return;
+        try {
+          const codes = await detector.detect(video);
+          if (codes.length) return onBarcode(codes[0].rawValue);
+        } catch { /* nächstes Bild versuchen */ }
+        session.raf = requestAnimationFrame(loop);
+      };
+      loop();
+    } else {
+      // Fallback (z. B. iPhone): ZXing wird nur bei Bedarf nachgeladen
+      const { BrowserMultiFormatReader } = await import(ZXING_URL);
+      if (session.stopped) return;
+      const reader = new BrowserMultiFormatReader();
+      session.controls = await reader.decodeFromConstraints(constraints, video, (result) => {
+        if (result && !session.stopped) onBarcode(result.getText());
+      });
+      if (session.stopped) return session.controls.stop();
+      setScanStatus("Halte den Barcode vor die Kamera.");
+    }
+  } catch (e) {
+    if (session.stopped) return;
+    stopScan();
+    setScanStatus(e?.name === "NotAllowedError"
+      ? "Kamerazugriff wurde verweigert. Erlaube ihn in den Browser-Einstellungen oder tippe den Barcode unten ein."
+      : "Kamera konnte nicht gestartet werden. Tippe den Barcode unten ein.");
+  }
+}
+function stopTracks(s) { s.stream?.getTracks().forEach((t) => t.stop()); }
+function stopScan() {
+  if (!scan) return;
+  scan.stopped = true;
+  cancelAnimationFrame(scan.raf);
+  try { scan.controls?.stop(); } catch { /* bereits gestoppt */ }
+  stopTracks(scan);
+  const video = $("#scan-video");
+  video.pause(); video.srcObject = null;
+  scan = null;
+}
+
+async function onBarcode(raw) {
+  const code = String(raw).replace(/\D/g, "");
+  stopScan();
+  if (code.length < 6) { setScanStatus("Das sieht nicht nach einem gültigen Barcode aus."); return; }
+  setScanStatus(`Barcode ${code} – suche Produkt …`);
+  try {
+    const food = await lookupBarcode(code);
+    if (dlg.mode !== "scan") return;
+    if (!food) {
+      setScanStatus(`Zum Barcode ${code} gibt es keine Nährwerte in der Datenbank. Trag das Produkt unter „Manuell“ ein.`);
+      return;
+    }
+    setMode("food");
+    pickFood(food);
+  } catch {
+    setScanStatus("Die Produktdatenbank ist gerade nicht erreichbar. Bist du online?");
+  }
+}
+$("#barcode-btn").addEventListener("click", () => onBarcode($("#barcode-input").value));
+$("#barcode-input").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") { ev.preventDefault(); onBarcode(ev.target.value); }
+});
+
+// ---------- Gerichte ----------
+const recipeDialog = $("#recipe-dialog");
+const recipeForm = $("#recipe-form");
+let draft = null; // { id, name, portions, items }
+
+const recipeSearch = attachFoodSearch($("#recipe-search"), $("#recipe-results"), (f) => {
+  draft.items.push({ food: snapshot(f), amount: f.serving || 100 });
+  recipeSearch.clear();
+  renderRecipeItems();
+  const inputs = recipeDialog.querySelectorAll(".recipe-items input");
+  inputs[inputs.length - 1]?.select();
+}, { withRecipes: false });
+
+function openRecipeDialog(recipe = null) {
+  draft = recipe ? structuredClone(recipe) : { id: uid(), name: "", portions: 1, items: [] };
+  recipeForm.reset();
+  recipeSearch.clear();
+  $("#recipe-error").textContent = "";
+  $("#recipe-title").textContent = recipe ? "Gericht bearbeiten" : "Neues Gericht";
+  recipeForm.elements.rname.value = draft.name;
+  recipeForm.elements.portions.value = draft.portions;
+  renderRecipeItems();
+  recipeDialog.showModal();
+  if (!recipe) recipeForm.elements.rname.focus();
+}
+
+function renderRecipeItems() {
+  $("#recipe-items").innerHTML = draft.items.map((it, i) => `<li>
+      <span class="fname">${esc(it.food.name)}</span>
+      <input type="number" min="1" step="any" value="${round(it.amount, 1)}" data-i="${i}" aria-label="Menge in Gramm"><span class="muted">g</span>
+      <button type="button" class="icon-btn small" data-remove="${i}" aria-label="Entfernen">✕</button>
+    </li>`).join("") || `<li class="muted empty">Noch keine Zutaten.</li>`;
+  updateRecipeTotal();
+}
+function updateRecipeTotal() {
+  const t = recipeTotals(draft), p = Math.max(1, num(recipeForm.elements.portions.value));
+  $("#recipe-total").innerHTML = draft.items.length
+    ? `Gesamt <strong>${fmt(t.kcal)} kcal</strong> · pro Portion <strong>${fmt(t.kcal / p)} kcal</strong> (E ${fmt(t.protein / p, 1)} · KH ${fmt(t.carbs / p, 1)} · F ${fmt(t.fat / p, 1)} g)`
+    : "";
+}
+$("#recipe-items").addEventListener("input", (ev) => {
+  const i = ev.target.dataset.i;
+  if (i == null) return;
+  draft.items[+i].amount = num(ev.target.value);
+  updateRecipeTotal();
+});
+$("#recipe-items").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-remove]");
+  if (!b) return;
+  draft.items.splice(+b.dataset.remove, 1);
+  renderRecipeItems();
+});
+recipeForm.elements.portions.addEventListener("input", updateRecipeTotal);
+
+recipeForm.addEventListener("submit", (ev) => {
+  if (ev.submitter?.value === "cancel") return;
+  const fail = (msg) => { ev.preventDefault(); $("#recipe-error").textContent = msg; };
+  draft.name = recipeForm.elements.rname.value.trim();
+  draft.portions = Math.max(1, round(num(recipeForm.elements.portions.value)));
+  draft.items = draft.items.filter((it) => num(it.amount) > 0);
+  if (!draft.name) return fail("Bitte einen Namen eingeben.");
+  if (!draft.items.length) return fail("Bitte mindestens eine Zutat hinzufügen.");
+  const i = state.recipes.findIndex((r) => r.id === draft.id);
+  if (i >= 0) state.recipes[i] = draft; else state.recipes.push(draft);
+  save(); renderRecipes(); toast("Gericht gespeichert");
+});
+
+function renderRecipes() {
+  $("#recipe-list").innerHTML = state.recipes.length
+    ? state.recipes.map((r) => {
+        const t = recipeTotals(r);
+        return `<li data-id="${r.id}">
+          <button class="entry-main" data-action="edit"><span class="entry-name">${esc(r.name)}</span>
+            <span class="muted nowrap">${fmt(t.kcal / Math.max(1, r.portions))} kcal/Portion</span></button>
+          <button class="icon-btn small" data-action="delete" aria-label="Löschen">✕</button></li>`;
+      }).join("")
+    : `<li class="muted">Noch keine Gerichte angelegt.</li>`;
+}
+$("#new-recipe").addEventListener("click", () => openRecipeDialog());
+$("#recipe-list").addEventListener("click", (ev) => {
+  const li = ev.target.closest("li[data-id]");
+  if (!li) return;
+  const r = state.recipes.find((x) => x.id === li.dataset.id);
+  const action = ev.target.closest("[data-action]")?.dataset.action;
+  if (!r) return;
+  if (action === "edit") openRecipeDialog(r);
+  if (action === "delete" && confirm(`„${r.name}“ löschen? Bereits eingetragene Mahlzeiten bleiben erhalten.`)) {
+    state.recipes = state.recipes.filter((x) => x.id !== r.id);
+    state.favorites = state.favorites.filter((f) => f.recipeId !== r.id);
+    save(); renderRecipes();
+  }
 });
 
 // ---------- Verlauf ----------
@@ -300,17 +705,17 @@ function renderHistory() {
     const x = pad + i * bw + bw * 0.18, w = bw * 0.64, top = y(d.kcal);
     const cls = d.kcal > goal ? "bar-over" : "bar-ok";
     const label = fromKey(d.k).toLocaleDateString("de-AT", { weekday: "short" });
-    return `<rect x="${x}" y="${top}" width="${w}" height="${H - pad - top}" rx="4" class="${cls}"><title>${round(d.kcal)} kcal</title></rect>
+    return `<rect x="${x}" y="${top}" width="${w}" height="${H - pad - top}" rx="4" class="${cls}"><title>${fmt(d.kcal)} kcal</title></rect>
       <text x="${x + w / 2}" y="${H - 6}" text-anchor="middle" class="axis">${label}</text>
-      ${d.kcal ? `<text x="${x + w / 2}" y="${top - 4}" text-anchor="middle" class="val">${round(d.kcal)}</text>` : ""}`;
+      ${d.kcal ? `<text x="${x + w / 2}" y="${top - 4}" text-anchor="middle" class="val">${fmt(d.kcal)}</text>` : ""}`;
   }).join("");
   $("#chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Kalorien der letzten 7 Tage">
     <line x1="${pad}" x2="${W}" y1="${y(goal)}" y2="${y(goal)}" class="goal-line"/>
-    <text x="${pad}" y="${y(goal) - 4}" class="axis">Ziel ${goal}</text>
+    <text x="${pad}" y="${y(goal) - 4}" class="axis">Ziel ${fmt(goal)}</text>
     ${bars}</svg>`;
   const tracked = days.filter((d) => d.kcal > 0);
   $("#avg-text").textContent = tracked.length
-    ? `Durchschnitt an ${tracked.length} erfassten Tag(en): ${round(tracked.reduce((a, d) => a + d.kcal, 0) / tracked.length)} kcal`
+    ? `Durchschnitt an ${tracked.length} erfassten Tag(en): ${fmt(tracked.reduce((a, d) => a + d.kcal, 0) / tracked.length)} kcal`
     : "Noch keine Einträge in den letzten 7 Tagen.";
   renderWeights();
 }
@@ -321,8 +726,8 @@ function renderWeights() {
     ? list.map((w, i) => {
         const prev = list[i + 1];
         const diff = prev ? round(w.kg - prev.kg, 1) : null;
-        const diffTxt = diff === null || diff === 0 ? "" : ` <span class="${diff < 0 ? "down" : "up"}">${diff > 0 ? "+" : ""}${diff.toLocaleString("de-AT")}</span>`;
-        return `<li><span>${formatDay(w.date)}</span><span><strong>${w.kg.toLocaleString("de-AT")} kg</strong>${diffTxt}
+        const diffTxt = diff === null || diff === 0 ? "" : ` <span class="${diff < 0 ? "down" : "up"}">${diff > 0 ? "+" : ""}${fmt(diff, 1)}</span>`;
+        return `<li><span>${formatDay(w.date)}</span><span><strong>${fmt(w.kg, 1)} kg</strong>${diffTxt}
           <button class="icon-btn small" data-date="${w.date}" aria-label="Löschen">✕</button></span></li>`;
       }).join("")
     : `<li class="muted">Noch kein Gewicht eingetragen.</li>`;
@@ -346,17 +751,20 @@ $("#weight-list").addEventListener("click", (ev) => {
 // ---------- Einstellungen ----------
 function renderSettings() {
   const g = $("#goals-form").elements;
-  g.kcal.value = state.goals.kcal; g.protein.value = state.goals.protein;
-  g.carbs.value = state.goals.carbs; g.fat.value = state.goals.fat;
+  for (const k of ["kcal", "water", "protein", "carbs", "fat"]) g[k].value = state.goals[k];
   if (state.profile) {
     const c = $("#calc-form").elements;
     Object.entries(state.profile).forEach(([k, v]) => { if (c[k]) c[k].value = v; });
   }
+  renderRecipes();
 }
 $("#goals-form").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const g = ev.target.elements;
-  state.goals = { kcal: round(num(g.kcal.value)), protein: round(num(g.protein.value)), carbs: round(num(g.carbs.value)), fat: round(num(g.fat.value)) };
+  state.goals = {
+    kcal: round(num(g.kcal.value)), water: round(num(g.water.value)) || 2500,
+    protein: round(num(g.protein.value)), carbs: round(num(g.carbs.value)), fat: round(num(g.fat.value)),
+  };
   save(); renderDiary(); toast("Ziele gespeichert");
 });
 
@@ -374,13 +782,14 @@ $("#calc-form").addEventListener("submit", (ev) => {
   const carbs = round(Math.max(0, kcal - protein * 4 - fat * 9) / 4);
   calculated = { kcal, protein, carbs, fat };
   state.profile = p; save();
-  $("#calc-result").innerHTML = `Grundumsatz: <strong>${round(bmr)} kcal</strong> · Gesamtumsatz: <strong>${round(tdee)} kcal</strong><br>
-    Empfohlenes Ziel: <strong>${kcal} kcal</strong> (E ${protein} g · KH ${carbs} g · F ${fat} g)`;
+  $("#calc-result").innerHTML = `Grundumsatz: <strong>${fmt(bmr)} kcal</strong> · Gesamtumsatz: <strong>${fmt(tdee)} kcal</strong><br>
+    Empfohlenes Ziel: <strong>${fmt(kcal)} kcal</strong> (E ${protein} g · KH ${carbs} g · F ${fat} g)`;
   $("#calc-apply").disabled = false;
 });
 $("#calc-apply").addEventListener("click", () => {
   if (!calculated) return;
-  state.goals = calculated; save(); renderSettings(); renderDiary(); toast("Neues Ziel übernommen");
+  state.goals = { ...state.goals, ...calculated };
+  save(); renderSettings(); renderDiary(); toast("Neues Ziel übernommen");
 });
 
 $("#export-btn").addEventListener("click", () => {
@@ -398,7 +807,8 @@ $("#import-file").addEventListener("change", async (ev) => {
     const data = JSON.parse(await file.text());
     if (typeof data !== "object" || !data.goals || typeof data.entries !== "object") throw new Error();
     if (!confirm("Aktuelle Daten durch die importierten ersetzen?")) return;
-    state = { ...defaultState(), ...data };
+    const def = defaultState();
+    state = { ...def, ...data, goals: { ...def.goals, ...data.goals } };
     save(); renderSettings(); renderDiary(); toast("Daten importiert");
   } catch {
     alert("Die Datei konnte nicht gelesen werden.");
@@ -410,9 +820,10 @@ $("#reset-btn").addEventListener("click", () => {
 });
 
 function toast(msg) {
+  document.querySelectorAll(".toast").forEach((t) => t.remove());
   const t = document.createElement("div");
   t.className = "toast"; t.textContent = msg;
-  document.body.appendChild(t);
+  (document.querySelector("dialog[open]") || document.body).appendChild(t);
   setTimeout(() => t.remove(), 2200);
 }
 

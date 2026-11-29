@@ -10,6 +10,8 @@
   --protein: #2563eb;
   --carbs: #f59e0b;
   --fat: #db2777;
+  --water: #0ea5e9;
+  --water-soft: #e0f2fe;
   --radius: 14px;
   color-scheme: light;
 }
@@ -26,6 +28,8 @@
     --protein: #60a5fa;
     --carbs: #fbbf24;
     --fat: #f472b6;
+    --water: #38bdf8;
+    --water-soft: #0c2e40;
     color-scheme: dark;
   }
 }
@@ -190,9 +194,76 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .toast {
   position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 99px; font-size: .9rem; z-index: 20;
+  pointer-events: none;
 }
 
 @media (max-width: 380px) {
   .summary { grid-template-columns: 1fr; justify-items: center; }
   .summary-stats { width: 100%; }
 }
+
+/* Wasser */
+.glasses { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.glass {
+  width: 26px; height: 34px; padding: 0; cursor: pointer;
+  border: 2px solid var(--water); border-top-width: 0; border-radius: 2px 2px 8px 8px;
+  background: transparent; position: relative; overflow: hidden;
+}
+.glass::before { content: ""; position: absolute; left: 0; right: 0; top: 0; border-top: 2px dashed var(--water); opacity: .5; }
+.glass.full { background: linear-gradient(to top, var(--water) 82%, transparent 82%); }
+.glass.extra { opacity: .55; }
+.water .row .btn:first-child { min-width: 48px; font-size: 1.2rem; padding: 6px 14px; }
+.water-add { flex: 1; background: var(--water-soft); border-color: transparent; color: var(--water); }
+.water.done .meal-head span::after { content: " ✓"; color: var(--accent); }
+
+/* Vortag übernehmen */
+.link-btn {
+  display: block; width: 100%; text-align: left; margin-top: 8px; padding: 6px 0;
+  background: none; border: none; color: var(--accent); font-size: .85rem; cursor: pointer;
+}
+
+/* Suche */
+.segmented.three { grid-template-columns: repeat(3, 1fr); }
+.food-results .group {
+  font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+  padding: 12px 4px 4px; font-weight: 650;
+}
+.food-results .fname { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
+.food-results .brand { flex-basis: 100%; }
+.nowrap { white-space: nowrap; }
+.picked { border-top: 1px solid var(--border); margin-top: 8px; }
+.picked-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.picked-head .picked-name { margin-bottom: 0; }
+.picked-head .small { margin: 2px 0 10px; }
+.fav-btn {
+  margin-top: 8px; width: 40px; height: 40px; border-radius: 50%; cursor: pointer;
+  background: var(--bg); border: 1px solid var(--border); font-size: 1.3rem; line-height: 1; color: var(--carbs);
+}
+.fav-btn[aria-pressed="true"] { background: #fef3c7; border-color: var(--carbs); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 8px; }
+.chips button {
+  border: 1px solid var(--border); background: var(--bg); border-radius: 99px;
+  padding: 4px 12px; font-size: .85rem; cursor: pointer;
+}
+.preview { margin: 4px 0; }
+
+/* Scanner */
+.scan-box {
+  position: relative; aspect-ratio: 4 / 3; background: #000; border-radius: 12px; overflow: hidden;
+}
+.scan-box video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-line {
+  position: absolute; left: 12%; right: 12%; top: 50%; height: 2px;
+  background: #ef4444; box-shadow: 0 0 8px #ef4444; opacity: .8;
+}
+#mode-scan .row { margin-top: 8px; }
+
+/* Gerichte */
+.recipe-head label { margin-bottom: 6px; }
+.recipe-items { list-style: none; padding: 0; margin: 8px 0; }
+.recipe-items li { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px solid var(--border); }
+.recipe-items .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recipe-items input { width: 80px; margin: 0; padding: 6px 8px; text-align: right; }
+.recipe-items .empty { border: none; }
+#recipe-list .entry-main { padding: 8px 0; }
+.segmented.three button { white-space: nowrap; font-size: .88rem; padding: 8px 2px; }

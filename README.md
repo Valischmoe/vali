@@ -1,12 +1,17 @@
 # Kalorien Tracker
 
-Eine einfache Web-App zum Erfassen von Kalorien und Makronährstoffen. Sie läuft komplett im Browser, braucht keinen Server und kein Konto, und alle Daten bleiben lokal auf deinem Gerät (`localStorage`).
+Eine einfache Web-App zum Erfassen von Kalorien und Makronährstoffen. Sie läuft komplett im Browser, braucht keinen Server und kein Konto, und alle Daten bleiben lokal auf deinem Gerät (`localStorage`). Für die Online-Suche und den Scanner wird nur der Suchbegriff bzw. Barcode an Open Food Facts geschickt.
 
 ## Funktionen
 
 - **Tagebuch:** Einträge nach Frühstück, Mittagessen, Abendessen und Snacks, mit Fortschrittsring für die Kalorien und Balken für Eiweiß, Kohlenhydrate und Fett. Mit den Pfeilen wechselst du zwischen den Tagen.
-- **Lebensmittel-Suche:** etwa 60 eingebaute Lebensmittel (Werte pro 100 g). Du gibst die Menge in Gramm ein und die Nährwerte werden berechnet. Zuletzt verwendete Lebensmittel stehen oben.
+- **Lebensmittel-Suche:** etwa 60 eingebaute Lebensmittel, dazu ab 3 Buchstaben eine Online-Suche in [Open Food Facts](https://world.openfoodfacts.org) mit Millionen Markenprodukten. Mengen-Schnellwahl (Portion, 50/100/200 g).
+- **Barcode-Scanner:** Scannt Verpackungen mit der Handykamera und holt die Nährwerte aus Open Food Facts. Der Barcode lässt sich auch eintippen. Unterstützte Browser nutzen den eingebauten Barcode-Detector, alle anderen (z. B. iPhone) laden dafür ZXing nach.
+- **Favoriten:** Lebensmittel mit ☆ merken, sie stehen dann ganz oben. Zuletzt verwendete Lebensmittel folgen direkt danach.
+- **Eigene Gerichte:** Rezepte aus mehreren Zutaten mit Portionenzahl anlegen und dann portionsweise eintragen.
+- **Wie am Vortag:** Eine leere Mahlzeit lässt sich mit einem Tipp vom Vortag übernehmen.
 - **Manuelle Einträge:** frei eingeben und optional als eigenes Lebensmittel speichern.
+- **Wasser-Tracker:** Gläser à 250 ml antippen, Tagesziel einstellbar.
 - **Verlauf:** Balkendiagramm der letzten 7 Tage mit Ziellinie, dazu ein Gewichtsprotokoll.
 - **Bedarfsrechner:** Grund- und Gesamtumsatz nach Mifflin-St Jeor, mit einem Zielvorschlag zum Abnehmen, Halten oder Zunehmen.
 - **Export/Import** als JSON-Datei zur Sicherung.
