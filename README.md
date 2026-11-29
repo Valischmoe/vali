@@ -31,3 +31,11 @@ Danach <http://localhost:8000> öffnen. Am Handy kannst du die Seite über „Zu
 | `app.js` | Logik und Speicherung |
 | `foods.js` | eingebaute Lebensmittel-Datenbank |
 | `sw.js`, `manifest.webmanifest`, `icon.svg` | PWA (Offline, Installation) |
+
+## Online stellen (GitHub Pages)
+
+1. Im Repository auf **Settings → Pages** gehen.
+2. Unter „Build and deployment“ bei **Source** die Option „Deploy from a branch“ wählen.
+3. Den Branch mit der App und den Ordner `/ (root)` auswählen und auf **Save** klicken.
+
+Nach ein bis zwei Minuten ist die App unter `https://<benutzername>.github.io/<repository>/` erreichbar.
