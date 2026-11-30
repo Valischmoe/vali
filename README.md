@@ -12,7 +12,7 @@ Eine einfache Web-App zum Erfassen von Kalorien und Makronährstoffen. Sie läuf
 - **Wie am Vortag:** Eine leere Mahlzeit lässt sich mit einem Tipp vom Vortag übernehmen.
 - **Manuelle Einträge:** frei eingeben und optional als eigenes Lebensmittel speichern.
 - **Wasser-Tracker:** Gläser à 250 ml antippen, Tagesziel einstellbar.
-- **Verlauf:** Balkendiagramm der letzten 7 Tage mit Ziellinie, dazu ein Gewichtsprotokoll.
+- **Statistik:** Zeitraum 7, 30 oder 90 Tage. Kennzahlen (Ø Kalorien, Tage im Ziel, Serie und Rekord, Ø Wasser), Kalorien-Diagramm mit Ziellinie und Tabellenansicht, Makro-Verteilung und Gewichtskurve. Werte erscheinen beim Antippen. Gewicht lässt sich auch für vergangene Tage nachtragen.
 - **Bedarfsrechner:** Grund- und Gesamtumsatz nach Mifflin-St Jeor, mit einem Zielvorschlag zum Abnehmen, Halten oder Zunehmen.
 - **Export/Import** als JSON-Datei zur Sicherung.
 - Hell- und Dunkelmodus, für das Handy optimiert, installierbar als App (PWA) und offline nutzbar.

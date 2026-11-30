@@ -57,17 +57,45 @@
       <div id="meals"></div>
     </section>
 
-    <!-- Verlauf -->
+    <!-- Verlauf / Statistik -->
     <section id="view-history" class="view">
-      <div class="card">
-        <h2>Letzte 7 Tage</h2>
-        <div id="chart" class="chart"></div>
-        <p class="muted" id="avg-text"></p>
+      <div class="segmented range" id="range-switch" role="group" aria-label="Zeitraum">
+        <button type="button" data-days="7" class="active">7 Tage</button>
+        <button type="button" data-days="30">30 Tage</button>
+        <button type="button" data-days="90">90 Tage</button>
       </div>
+
+      <div class="tiles" id="stat-tiles"></div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Kalorien pro Tag</h2>
+          <div class="legend" aria-hidden="true">
+            <span><i class="key ok"></i>im Ziel</span>
+            <span><i class="key over"></i>über Ziel</span>
+          </div>
+        </div>
+        <div id="kcal-chart" class="chart"></div>
+        <details class="table-view">
+          <summary>Als Tabelle anzeigen</summary>
+          <table id="kcal-table"></table>
+        </details>
+      </div>
+
+      <div class="card">
+        <h2>Makro-Verteilung</h2>
+        <p class="muted small" id="macro-note"></p>
+        <div id="macro-split" class="split"></div>
+        <ul id="macro-avg" class="macro-avg"></ul>
+      </div>
+
       <div class="card">
         <h2>Gewicht</h2>
-        <form id="weight-form" class="row">
-          <input type="number" id="weight-input" step="0.1" min="20" max="400" placeholder="kg" required>
+        <div id="weight-summary" class="weight-summary"></div>
+        <div id="weight-chart" class="chart"></div>
+        <form id="weight-form" class="row weight-form">
+          <input type="date" id="weight-date" aria-label="Datum" required>
+          <input type="number" id="weight-input" step="0.1" min="20" max="400" placeholder="kg" aria-label="Gewicht in kg" required>
           <button class="btn primary" type="submit">Eintragen</button>
         </form>
         <ul id="weight-list" class="simple-list"></ul>
@@ -145,7 +173,7 @@
 
   <nav class="tabbar">
     <button data-view="diary" class="active"><span>📖</span>Tagebuch</button>
-    <button data-view="history"><span>📊</span>Verlauf</button>
+    <button data-view="history"><span>📊</span>Statistik</button>
     <button data-view="settings"><span>⚙️</span>Einstellungen</button>
   </nav>
 
@@ -227,6 +255,8 @@
       </div>
     </form>
   </dialog>
+
+  <div id="tooltip" class="tooltip" role="status" hidden></div>
 
   <script src="foods.js"></script>
   <script src="app.js"></script>

@@ -690,62 +690,289 @@ $("#recipe-list").addEventListener("click", (ev) => {
   }
 });
 
-// ---------- Verlauf ----------
-function renderHistory() {
-  const days = [];
-  for (let i = 6; i >= 0; i--) {
-    const k = addDays(todayKey(), -i);
-    days.push({ k, kcal: totals(state.entries[k]).kcal });
+// ---------- Statistik ----------
+let histDays = 7;
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+document.querySelectorAll("#range-switch button").forEach((b) => b.addEventListener("click", () => {
+  histDays = +b.dataset.days;
+  document.querySelectorAll("#range-switch button").forEach((x) => x.classList.toggle("active", x === b));
+  renderHistory();
+}));
+
+const hasEntries = (k) => (state.entries[k] || []).length > 0;
+const shortDate = (k) => fromKey(k).toLocaleDateString("de-AT", { day: "numeric", month: "numeric" });
+const longDate = (k) => fromKey(k).toLocaleDateString("de-AT", { weekday: "short", day: "numeric", month: "long" });
+
+function streaks() {
+  // Aktuelle Serie: zählt ab heute, oder ab gestern, wenn heute noch nichts eingetragen ist
+  let day = hasEntries(todayKey()) ? todayKey() : addDays(todayKey(), -1);
+  let current = 0;
+  while (hasEntries(day)) { current++; day = addDays(day, -1); }
+  let best = 0, run = 0, prev = null;
+  for (const k of Object.keys(state.entries).filter(hasEntries).sort()) {
+    run = prev && addDays(prev, 1) === k ? run + 1 : 1;
+    best = Math.max(best, run);
+    prev = k;
   }
-  const goal = state.goals.kcal;
-  const max = Math.max(goal * 1.2, ...days.map((d) => d.kcal)) || 1;
-  const W = 320, H = 180, pad = 24, bw = (W - pad) / 7;
-  const y = (v) => H - pad - (v / max) * (H - pad * 2);
-  const bars = days.map((d, i) => {
-    const x = pad + i * bw + bw * 0.18, w = bw * 0.64, top = y(d.kcal);
-    const cls = d.kcal > goal ? "bar-over" : "bar-ok";
-    const label = fromKey(d.k).toLocaleDateString("de-AT", { weekday: "short" });
-    return `<rect x="${x}" y="${top}" width="${w}" height="${H - pad - top}" rx="4" class="${cls}"><title>${fmt(d.kcal)} kcal</title></rect>
-      <text x="${x + w / 2}" y="${H - 6}" text-anchor="middle" class="axis">${label}</text>
-      ${d.kcal ? `<text x="${x + w / 2}" y="${top - 4}" text-anchor="middle" class="val">${fmt(d.kcal)}</text>` : ""}`;
-  }).join("");
-  $("#chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Kalorien der letzten 7 Tage">
-    <line x1="${pad}" x2="${W}" y1="${y(goal)}" y2="${y(goal)}" class="goal-line"/>
-    <text x="${pad}" y="${y(goal) - 4}" class="axis">Ziel ${fmt(goal)}</text>
-    ${bars}</svg>`;
-  const tracked = days.filter((d) => d.kcal > 0);
-  $("#avg-text").textContent = tracked.length
-    ? `Durchschnitt an ${tracked.length} erfassten Tag(en): ${fmt(tracked.reduce((a, d) => a + d.kcal, 0) / tracked.length)} kcal`
-    : "Noch keine Einträge in den letzten 7 Tagen.";
+  return { current, best };
+}
+
+// Rechteck mit abgerundeten oberen Ecken, unten bündig an der Grundlinie
+function barPath(x, y, w, h) {
+  const r = Math.min(4, w / 2, h);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+function niceStep(max, count = 3) {
+  const raw = max / count, mag = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+}
+
+// ---- Tooltip (Werte per textContent, nie als HTML) ----
+const tip = $("#tooltip");
+function showTip(target, title, rows, ev) {
+  tip.replaceChildren();
+  const h = document.createElement("div"); h.className = "tip-title"; h.textContent = title; tip.append(h);
+  for (const [value, label, color] of rows) {
+    const r = document.createElement("div"); r.className = "tip-row";
+    if (color) { const k = document.createElement("i"); k.className = "tip-key"; k.style.background = color; r.append(k); }
+    const v = document.createElement("strong"); v.textContent = value; r.append(v);
+    if (label) { const l = document.createElement("span"); l.textContent = label; r.append(l); }
+    tip.append(r);
+  }
+  tip.hidden = false;
+  const box = target.getBoundingClientRect();
+  const x = ev?.clientX ?? box.left + box.width / 2;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  tip.style.left = Math.min(Math.max(8, x - tw / 2), innerWidth - tw - 8) + "px";
+  tip.style.top = Math.max(8, box.top - th - 8) + "px";
+}
+const hideTip = () => { tip.hidden = true; };
+window.addEventListener("scroll", hideTip, { passive: true });
+
+function renderHistory() {
+  hideTip();
+  const days = [];
+  for (let i = histDays - 1; i >= 0; i--) {
+    const k = addDays(todayKey(), -i);
+    const t = totals(state.entries[k]);
+    days.push({ k, ...t, tracked: hasEntries(k), water: num(state.water[k]) });
+  }
+  const tracked = days.filter((d) => d.tracked);
+  const goal = state.goals.kcal || 2000;
+  renderTiles(days, tracked, goal);
+  renderKcalChart(days, goal);
+  renderMacroSplit(tracked);
+  renderWeightChart();
   renderWeights();
 }
 
+function renderTiles(days, tracked, goal) {
+  const avg = tracked.length ? tracked.reduce((a, d) => a + d.kcal, 0) / tracked.length : 0;
+  const inGoal = tracked.filter((d) => d.kcal <= goal).length;
+  const wDays = days.filter((d) => d.water > 0);
+  const avgWater = wDays.length ? wDays.reduce((a, d) => a + d.water, 0) / wDays.length : 0;
+  const s = streaks();
+  const tiles = [
+    { label: "Ø Kalorien", value: tracked.length ? fmt(avg) : "–", unit: "kcal", sub: `an ${tracked.length} von ${days.length} Tagen erfasst` },
+    { label: "Im Ziel", value: tracked.length ? `${inGoal}/${tracked.length}` : "–", unit: "Tage", sub: tracked.length ? `${Math.round((inGoal / tracked.length) * 100)} % der erfassten Tage` : "noch keine Daten" },
+    { label: "Serie", value: s.current, unit: s.current === 1 ? "Tag 🔥" : "Tage 🔥", sub: `Rekord: ${s.best} ${s.best === 1 ? "Tag" : "Tage"}` },
+    { label: "Ø Wasser", value: wDays.length ? fmt(avgWater / 1000, 1) : "–", unit: "l", sub: `Ziel ${fmt((state.goals.water || 2500) / 1000, 1)} l` },
+  ];
+  $("#stat-tiles").innerHTML = tiles.map((t) => `<div class="tile">
+    <span class="tile-label">${t.label}</span>
+    <span class="tile-value">${t.value}${t.value === "–" ? "" : `<small> ${t.unit}</small>`}</span>
+    <span class="tile-sub">${t.sub}</span></div>`).join("");
+}
+
+function renderKcalChart(days, goal) {
+  const W = 340, H = 190, L = 34, R = 4, T = 10, B = 22;
+  const max = Math.max(goal * 1.15, ...days.map((d) => d.kcal));
+  const step = niceStep(max);
+  const top = Math.ceil(max / step) * step;
+  const y = (v) => T + (H - T - B) * (1 - v / top);
+  const slot = (W - L - R) / days.length;
+  const bw = days.length <= 7 ? Math.min(28, slot * 0.6) : Math.max(1, slot - 2);
+
+  let grid = "";
+  for (let v = 0; v <= top; v += step) {
+    grid += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/>
+      <text x="${L - 6}" y="${y(v) + 3}" text-anchor="end" class="axis">${fmt(v)}</text>`;
+  }
+  const every = days.length <= 7 ? 1 : days.length <= 30 ? 7 : 15;
+  let labels = "", bars = "", hits = "";
+  days.forEach((d, i) => {
+    const cx = L + slot * i + slot / 2;
+    const fromEnd = days.length - 1 - i;
+    if (fromEnd % every === 0) {
+      const txt = days.length <= 7 ? fromKey(d.k).toLocaleDateString("de-AT", { weekday: "short" }) : shortDate(d.k);
+      labels += `<text x="${cx}" y="${H - 6}" text-anchor="middle" class="axis">${txt}</text>`;
+    }
+    if (d.kcal > 0) {
+      const yy = y(d.kcal);
+      bars += `<path d="${barPath(cx - bw / 2, yy, bw, y(0) - yy)}" class="${d.kcal > goal ? "bar-over" : "bar-ok"}" data-i="${i}"/>`;
+    }
+    hits += `<rect x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" class="hit" data-i="${i}" tabindex="0"/>`;
+  });
+  const avgTracked = days.filter((d) => d.tracked);
+  $("#kcal-chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Kalorien pro Tag, letzte ${days.length} Tage">
+    ${grid}${bars}
+    <line x1="${L}" x2="${W - R}" y1="${y(goal)}" y2="${y(goal)}" class="goal-line"/>
+    <text x="${W - R}" y="${y(goal) - 4}" text-anchor="end" class="axis strong">Ziel ${fmt(goal)}</text>
+    ${labels}<g class="hits">${hits}</g></svg>
+    ${avgTracked.length ? "" : `<p class="chart-empty">Noch keine Einträge in diesem Zeitraum.</p>`}`;
+
+  const svg = $("#kcal-chart svg");
+  const show = (ev) => {
+    const el = ev.target.closest(".hit");
+    if (!el) return;
+    const d = days[+el.dataset.i];
+    svg.querySelectorAll("path.active").forEach((p) => p.classList.remove("active"));
+    svg.querySelector(`path[data-i="${el.dataset.i}"]`)?.classList.add("active");
+    const diff = d.kcal - goal;
+    showTip(el, longDate(d.k), d.tracked
+      ? [[`${fmt(d.kcal)} kcal`, ""], [`${diff > 0 ? "+" : "−"}${fmt(Math.abs(diff))}`, diff > 0 ? "über Ziel" : "unter Ziel"]]
+      : [["–", "nichts eingetragen"]], ev.type === "focusin" ? null : ev);
+  };
+  const clear = () => { hideTip(); svg.querySelectorAll("path.active").forEach((p) => p.classList.remove("active")); };
+  svg.addEventListener("pointermove", show);
+  svg.addEventListener("pointerdown", show); // Antippen am Handy
+  svg.addEventListener("focusin", show);
+  svg.addEventListener("pointerleave", clear);
+  svg.addEventListener("focusout", clear);
+
+  $("#kcal-table").innerHTML = `<thead><tr><th>Tag</th><th>kcal</th><th>E</th><th>KH</th><th>F</th></tr></thead><tbody>`
+    + days.slice().reverse().filter((d) => d.tracked).map((d) => `<tr><td>${longDate(d.k)}</td><td>${fmt(d.kcal)}</td>
+      <td>${fmt(d.protein)}</td><td>${fmt(d.carbs)}</td><td>${fmt(d.fat)}</td></tr>`).join("")
+    + `</tbody>`;
+}
+
+function renderMacroSplit(tracked) {
+  if (!tracked.length) {
+    $("#macro-note").textContent = "Noch keine Einträge in diesem Zeitraum.";
+    $("#macro-split").innerHTML = ""; $("#macro-avg").innerHTML = "";
+    return;
+  }
+  const n = tracked.length;
+  const avg = { protein: 0, carbs: 0, fat: 0 };
+  tracked.forEach((d) => MACROS.forEach((m) => { avg[m.key] += d[m.key] / n; }));
+  const kcalOf = { protein: avg.protein * 4, carbs: avg.carbs * 4, fat: avg.fat * 9 };
+  const sum = kcalOf.protein + kcalOf.carbs + kcalOf.fat || 1;
+  const pct = Object.fromEntries(MACROS.map((m) => [m.key, (kcalOf[m.key] / sum) * 100]));
+  $("#macro-note").textContent = `Anteil an den Kalorien, Durchschnitt über ${n} erfasste${n === 1 ? "n Tag" : " Tage"}.`;
+  $("#macro-split").innerHTML = MACROS.filter((m) => pct[m.key] > 0)
+    .map((m) => `<div style="flex:${pct[m.key]};background:${m.color}" title="${m.label} ${Math.round(pct[m.key])} %"></div>`).join("");
+  $("#macro-avg").innerHTML = MACROS.map((m) => {
+    const g = state.goals[m.key];
+    return `<li><i class="key" style="background:${m.color}"></i>
+      <span class="macro-name">${m.label}</span>
+      <strong>${Math.round(pct[m.key])} %</strong>
+      <span class="muted">Ø ${fmt(avg[m.key])} g${g ? ` / ${fmt(g)} g` : ""}</span></li>`;
+  }).join("");
+}
+
+function renderWeightChart() {
+  const all = state.weights.slice().sort((a, b) => a.date.localeCompare(b.date));
+  const from = addDays(todayKey(), -(histDays - 1));
+  let pts = all.filter((w) => w.date >= from);
+  const box = $("#weight-chart");
+  if (!all.length) {
+    $("#weight-summary").innerHTML = "";
+    box.innerHTML = `<p class="chart-empty">Trag dein Gewicht ein, dann erscheint hier deine Kurve.</p>`;
+    return;
+  }
+  const last = all[all.length - 1];
+  const first = pts[0] || last;
+  const diff = round(last.kg - first.kg, 1);
+  $("#weight-summary").innerHTML = `<span class="tile-value">${fmt(last.kg, 1)}<small> kg</small></span>
+    ${pts.length > 1 ? `<span class="${diff < 0 ? "down" : diff > 0 ? "up" : "muted"}">${diff > 0 ? "+" : diff < 0 ? "−" : "±"}${fmt(Math.abs(diff), 1)} kg</span>
+    <span class="muted small">seit ${shortDate(first.date)}</span>` : `<span class="muted small">zuletzt am ${shortDate(last.date)}</span>`}`;
+  if (pts.length < 2) {
+    box.innerHTML = `<p class="chart-empty">Für eine Kurve braucht es mindestens zwei Einträge in diesem Zeitraum.</p>`;
+    return;
+  }
+
+  const W = 340, H = 170, L = 34, R = 10, T = 12, B = 22;
+  const vals = pts.map((p) => p.kg);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const padv = Math.max(0.5, (hi - lo) * 0.15); lo -= padv; hi += padv;
+  const step = niceStep(hi - lo);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const t0 = fromKey(from).getTime(), t1 = fromKey(todayKey()).getTime();
+  const x = (k) => L + (W - L - R) * ((fromKey(k).getTime() - t0) / Math.max(1, t1 - t0));
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+
+  let grid = "";
+  for (let v = lo; v <= hi + 1e-9; v += step) {
+    grid += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/>
+      <text x="${L - 6}" y="${y(v) + 3}" text-anchor="end" class="axis">${fmt(v, 1)}</text>`;
+  }
+  const xl = [from, todayKey()].map((k, i) => `<text x="${x(k)}" y="${H - 6}" text-anchor="${i ? "end" : "start"}" class="axis">${shortDate(k)}</text>`).join("");
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(p.date).toFixed(1)},${y(p.kg).toFixed(1)}`).join("");
+  const dots = pts.length <= 31 ? pts.map((p) => `<circle cx="${x(p.date)}" cy="${y(p.kg)}" r="4" class="wdot"/>`).join("") : "";
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Gewichtsverlauf">
+    ${grid}${xl}<path d="${line}" class="wline"/>${dots}
+    <line class="crosshair" y1="${T}" y2="${H - B}" visibility="hidden"/>
+    <circle class="wfocus" r="5" visibility="hidden"/>
+    <rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" class="hit" tabindex="0"/></svg>`;
+
+  const svg = box.querySelector("svg"), hit = svg.querySelector(".hit");
+  const cross = svg.querySelector(".crosshair"), focus = svg.querySelector(".wfocus");
+  let fi = pts.length - 1;
+  const showAt = (i, ev) => {
+    fi = i; const p = pts[i], px = x(p.date);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
+    focus.setAttribute("cx", px); focus.setAttribute("cy", y(p.kg)); focus.setAttribute("visibility", "visible");
+    const prev = pts[i - 1];
+    const rows = [[`${fmt(p.kg, 1)} kg`, ""]];
+    if (prev) { const d = round(p.kg - prev.kg, 1); rows.push([`${d > 0 ? "+" : d < 0 ? "−" : "±"}${fmt(Math.abs(d), 1)} kg`, `seit ${shortDate(prev.date)}`]); }
+    showTip(focus, longDate(p.date), rows, ev);
+  };
+  const nearest = (ev) => {
+    const r = svg.getBoundingClientRect();
+    const sx = ((ev.clientX - r.left) / r.width) * W;
+    let best = 0;
+    pts.forEach((p, i) => { if (Math.abs(x(p.date) - sx) < Math.abs(x(pts[best].date) - sx)) best = i; });
+    showAt(best, ev);
+  };
+  hit.addEventListener("pointermove", nearest);
+  hit.addEventListener("pointerdown", nearest); // Antippen am Handy
+  hit.addEventListener("focus", () => showAt(fi));
+  hit.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+      ev.preventDefault();
+      showAt(Math.min(pts.length - 1, Math.max(0, fi + (ev.key === "ArrowRight" ? 1 : -1))));
+    }
+  });
+  const clear = () => { hideTip(); cross.setAttribute("visibility", "hidden"); focus.setAttribute("visibility", "hidden"); };
+  hit.addEventListener("pointerleave", clear);
+  hit.addEventListener("blur", clear);
+}
+
 function renderWeights() {
-  const list = state.weights.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 10);
+  $("#weight-date").max = todayKey();
+  if (!$("#weight-date").value) $("#weight-date").value = todayKey();
+  const list = state.weights.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
   $("#weight-list").innerHTML = list.length
-    ? list.map((w, i) => {
-        const prev = list[i + 1];
-        const diff = prev ? round(w.kg - prev.kg, 1) : null;
-        const diffTxt = diff === null || diff === 0 ? "" : ` <span class="${diff < 0 ? "down" : "up"}">${diff > 0 ? "+" : ""}${fmt(diff, 1)}</span>`;
-        return `<li><span>${formatDay(w.date)}</span><span><strong>${fmt(w.kg, 1)} kg</strong>${diffTxt}
-          <button class="icon-btn small" data-date="${w.date}" aria-label="Löschen">✕</button></span></li>`;
-      }).join("")
-    : `<li class="muted">Noch kein Gewicht eingetragen.</li>`;
+    ? list.map((w) => `<li><span>${formatDay(w.date)}</span><span><strong>${fmt(w.kg, 1)} kg</strong>
+          <button class="icon-btn small" data-date="${w.date}" aria-label="Löschen">✕</button></span></li>`).join("")
+    : "";
 }
 $("#weight-form").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const kg = round(num($("#weight-input").value), 1);
-  if (!kg) return;
-  const k = todayKey();
-  state.weights = state.weights.filter((w) => w.date !== k);
-  state.weights.push({ date: k, kg });
-  save(); $("#weight-input").value = ""; renderWeights();
+  const date = $("#weight-date").value || todayKey();
+  if (!kg || date > todayKey()) return;
+  state.weights = state.weights.filter((w) => w.date !== date);
+  state.weights.push({ date, kg });
+  save(); $("#weight-input").value = ""; $("#weight-date").value = todayKey();
+  renderHistory();
 });
 $("#weight-list").addEventListener("click", (ev) => {
   const b = ev.target.closest("button[data-date]");
   if (!b) return;
   state.weights = state.weights.filter((w) => w.date !== b.dataset.date);
-  save(); renderWeights();
+  save(); renderHistory();
 });
 
 // ---------- Einstellungen ----------

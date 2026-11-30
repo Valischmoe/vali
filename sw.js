@@ -1,5 +1,5 @@
 // Einfacher Offline-Cache: erst Netzwerk, bei Fehler aus dem Cache.
-const CACHE = "kalorien-tracker-v2";
+const CACHE = "kalorien-tracker-v3";
 const FILES = ["./", "index.html", "style.css", "app.js", "foods.js", "manifest.webmanifest", "icon.svg"];
 
 self.addEventListener("install", (e) => {
