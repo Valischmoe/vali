@@ -5,7 +5,8 @@ Eine einfache Web-App zum Erfassen von Kalorien und Makronährstoffen. Sie läuf
 ## Funktionen
 
 - **Tagebuch:** Einträge nach Frühstück, Mittagessen, Abendessen und Snacks, mit Fortschrittsring für die Kalorien und Balken für Eiweiß, Kohlenhydrate und Fett. Mit den Pfeilen wechselst du zwischen den Tagen.
-- **Lebensmittel-Suche:** etwa 60 eingebaute Lebensmittel, dazu ab 3 Buchstaben eine Online-Suche in [Open Food Facts](https://world.openfoodfacts.org) mit Millionen Markenprodukten. Mengen-Schnellwahl (Portion, 50/100/200 g).
+- **Lebensmittel-Suche:** etwa 60 eingebaute Lebensmittel, dazu ab 3 Buchstaben eine Online-Suche in [Open Food Facts](https://world.openfoodfacts.org) mit Millionen Markenprodukten. Mengen-Schnellwahl per Knopfdruck.
+- **Portionsgrößen:** Statt Gramm lassen sich Einheiten wie „Scheibe“, „Stück“, „EL“, „TL“, „Glas“, „Becher“ oder „Krügerl“ wählen. Die eingebauten Lebensmittel haben passende Einheiten, Online-Produkte ihre Portionsgröße, eigene Lebensmittel eine selbst festgelegte Portion.
 - **Barcode-Scanner:** Scannt Verpackungen mit der Handykamera und holt die Nährwerte aus Open Food Facts. Der Barcode lässt sich auch eintippen. Unterstützte Browser nutzen den eingebauten Barcode-Detector, alle anderen (z. B. iPhone) laden dafür ZXing nach.
 - **Favoriten:** Lebensmittel mit ☆ merken, sie stehen dann ganz oben. Zuletzt verwendete Lebensmittel folgen direkt danach.
 - **Eigene Gerichte:** Rezepte aus mehreren Zutaten mit Portionenzahl anlegen und dann portionsweise eintragen.

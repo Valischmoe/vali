@@ -91,7 +91,7 @@ function foodKey(f) {
 }
 function snapshot(f) {
   const s = { name: f.name, kcal: num(f.kcal), protein: num(f.protein), carbs: num(f.carbs), fat: num(f.fat) };
-  for (const k of ["per", "source", "builtin", "brand", "code", "serving", "recipeId"]) if (f[k]) s[k] = f[k];
+  for (const k of ["per", "source", "builtin", "brand", "code", "serving", "recipeId", "units"]) if (f[k]) s[k] = f[k];
   return s;
 }
 function nutrientsFor(f, amount) {
@@ -102,6 +102,15 @@ function uniqFoods(list) {
   const seen = new Set();
   return list.filter((f) => { const k = foodKey(f); if (seen.has(k)) return false; seen.add(k); return true; });
 }
+// Einheiten wie „Scheibe“ oder „EL“: [{one, many, g}]
+function unitsOf(f) {
+  if (perOf(f) === 1) return [];
+  const list = f.units || (f.builtin ? BUILTIN_UNITS[f.name] : null) || [];
+  const out = list.map(([one, many, g]) => ({ one, many, g }));
+  if (f.serving && !out.some((u) => Math.abs(u.g - f.serving) < 0.5)) out.unshift({ one: "Portion", many: "Portionen", g: f.serving });
+  return out;
+}
+
 const isFavorite = (f) => state.favorites.some((x) => foodKey(x) === foodKey(f));
 
 function recipeTotals(r) {
@@ -271,6 +280,7 @@ $("#date-label").addEventListener("click", () => { currentDay = todayKey(); rend
 // ---------- Tagebuch ----------
 function amountText(e) {
   if (!e.amount) return "";
+  if (e.qty && e.unitOne) return `${fmt(e.qty, 2)} ${num(e.qty) === 1 ? e.unitOne : e.unitMany} (${fmt(e.amount)} g)`;
   return e.unit === "Portion" ? `${fmt(e.amount, 1)} ${num(e.amount) === 1 ? "Portion" : "Portionen"}` : `${fmt(e.amount)} g`;
 }
 
@@ -387,7 +397,7 @@ $("#glasses").addEventListener("click", (ev) => {
 // ---------- Dialog: Eintrag ----------
 const dialog = $("#entry-dialog");
 const form = $("#entry-form");
-let dlg = { meal: "breakfast", editing: null, mode: "food", picked: null };
+let dlg = { meal: "breakfast", editing: null, mode: "food", picked: null, units: [], unit: null };
 
 const entrySearch = attachFoodSearch($("#food-search"), $("#food-results"), (f) => pickFood(f));
 
@@ -404,7 +414,8 @@ function setMode(mode) {
 document.querySelectorAll("#mode-switch button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
 function openEntryDialog(meal, entry = null) {
-  dlg = { meal, editing: entry, mode: "food", picked: null };
+  dlg = { meal, editing: entry, mode: "food", picked: null, units: [], unit: null };
+  $("#serving-wrap").hidden = true;
   form.reset();
   entrySearch.clear();
   $("#food-picked").hidden = true;
@@ -415,7 +426,7 @@ function openEntryDialog(meal, entry = null) {
 
   if (entry && entry.per100) {
     setMode("food");
-    pickFood(entry.per100, entry.amount);
+    pickFood(entry.per100, entry.unitOne ? entry.qty : entry.amount, entry.unitOne ? { one: entry.unitOne, g: entry.unitG } : "g");
   } else if (entry) {
     setMode("manual");
     form.elements.name.value = entry.name;
@@ -432,23 +443,55 @@ function openEntryDialog(meal, entry = null) {
 }
 dialog.addEventListener("close", stopScan);
 
-function pickFood(food, amount) {
+// unitHint: undefined = automatisch, "g" = Gramm, {one, g} = bestimmte Einheit
+function pickFood(food, qty, unitHint) {
   if (food.recipeId) food = refreshRecipe(food);
   const portion = perOf(food) === 1;
   dlg.picked = food;
+  dlg.units = unitsOf(food);
   entrySearch.clear();
   $("#food-picked").hidden = false;
   $("#picked-name").textContent = food.name;
   $("#picked-sub").textContent = [food.brand, `${fmt(food.kcal)} kcal pro ${portion ? "Portion" : "100 g"}`].filter(Boolean).join(" · ");
-  $("#amount-label").textContent = portion ? "Portionen" : "Menge (g / ml)";
-  $("#food-amount").value = round(amount ?? (portion ? 1 : food.serving || 100), 1);
 
-  const chips = portion ? [[0.5, "½"], [1, "1"], [2, "2"]]
-    : [...(food.serving ? [[food.serving, `1 Portion (${fmt(food.serving)} g)`]] : []), [50, "50 g"], [100, "100 g"], [200, "200 g"]];
-  $("#amount-chips").innerHTML = chips.map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join("");
+  let unit = null;
+  if (unitHint && unitHint !== "g") {
+    unit = dlg.units.find((u) => u.one === unitHint.one && Math.abs(u.g - unitHint.g) < 0.5) || null;
+    if (!unit) { unit = { one: unitHint.one, many: unitHint.one, g: unitHint.g }; dlg.units.push(unit); }
+  } else if (unitHint === undefined && dlg.units.length) {
+    unit = dlg.units[0];
+  }
+  $("#unit-wrap").hidden = portion || !dlg.units.length;
+  $("#food-unit").innerHTML = `<option value="g">g / ml</option>`
+    + dlg.units.map((u, i) => `<option value="${i}">${esc(u.one)} (${fmt(u.g, 1)} g)</option>`).join("");
+  setUnit(unit, qty ?? (portion || unit ? 1 : 100));
   updateFavBtn();
+}
+
+function setUnit(unit, qty) {
+  const portion = perOf(dlg.picked) === 1;
+  dlg.unit = unit;
+  $("#food-unit").value = unit ? String(dlg.units.indexOf(unit)) : "g";
+  $("#amount-label").textContent = portion ? "Portionen" : unit ? "Anzahl" : "Menge (g / ml)";
+  $("#food-amount").value = round(qty, 2);
+  const chips = portion || unit ? [[0.5, "½"], [1, "1"], [2, "2"], [3, "3"]] : [[50, "50 g"], [100, "100 g"], [150, "150 g"], [200, "200 g"]];
+  $("#amount-chips").innerHTML = chips.map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join("");
   updatePreview();
 }
+$("#food-unit").addEventListener("change", () => {
+  const grams = baseAmount();
+  const v = $("#food-unit").value;
+  const unit = v === "g" ? null : dlg.units[+v];
+  // Menge sinnvoll umrechnen: Einheit → 1 Stück, Gramm → bisherige Grammzahl
+  setUnit(unit, unit ? 1 : round(grams) || 100);
+});
+
+// Menge in der Basiseinheit des Lebensmittels (Gramm, bei Gerichten Portionen)
+function baseAmount() {
+  const qty = num($("#food-amount").value);
+  return dlg.unit ? qty * dlg.unit.g : qty;
+}
+
 $("#amount-chips").addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-v]");
   if (!b) return;
@@ -457,9 +500,11 @@ $("#amount-chips").addEventListener("click", (ev) => {
 });
 function updatePreview() {
   if (!dlg.picked) return;
-  const n = nutrientsFor(dlg.picked, num($("#food-amount").value));
-  $("#picked-preview").innerHTML =
-    `<strong>${fmt(n.kcal)} kcal</strong> · E ${fmt(n.protein, 1)} g · KH ${fmt(n.carbs, 1)} g · F ${fmt(n.fat, 1)} g`;
+  const amount = baseAmount();
+  const n = nutrientsFor(dlg.picked, amount);
+  const parts = [`<strong>${fmt(n.kcal)} kcal</strong>`, ...(dlg.unit ? [`${fmt(amount)} g`] : []),
+    `E ${fmt(n.protein, 1)} g`, `KH ${fmt(n.carbs, 1)} g`, `F ${fmt(n.fat, 1)} g`];
+  $("#picked-preview").innerHTML = parts.map((x) => `<span class="nowrap">${x}</span>`).join(" · ");
 }
 $("#food-amount").addEventListener("input", updatePreview);
 
@@ -469,6 +514,8 @@ function updateFavBtn() {
   $("#fav-btn").setAttribute("aria-pressed", String(!!fav));
   $("#fav-btn").title = fav ? "Aus Favoriten entfernen" : "Als Favorit merken";
 }
+form.elements.save.addEventListener("change", (ev) => { $("#serving-wrap").hidden = !ev.target.checked; });
+
 $("#fav-btn").addEventListener("click", () => {
   if (!dlg.picked) return;
   const k = foodKey(dlg.picked);
@@ -484,18 +531,20 @@ form.addEventListener("submit", (ev) => {
   let entry;
   if (dlg.mode === "scan") return fail("Bitte zuerst einen Barcode scannen.");
   if (dlg.mode === "food") {
-    const amount = num($("#food-amount").value);
     if (!dlg.picked) return fail("Bitte ein Lebensmittel auswählen.");
+    const amount = baseAmount();
     if (amount <= 0) return fail("Bitte eine Menge eingeben.");
     const p = dlg.picked;
     entry = { name: p.name, amount, unit: perOf(p) === 1 ? "Portion" : "g", ...nutrientsFor(p, amount), per100: snapshot(p) };
+    if (dlg.unit) Object.assign(entry, { qty: num($("#food-amount").value), unitOne: dlg.unit.one, unitMany: dlg.unit.many, unitG: dlg.unit.g });
   } else {
     const el = form.elements;
     const name = el.name.value.trim();
     if (!name || el.kcal.value === "") return fail("Name und Kalorien sind Pflicht.");
     entry = { name, kcal: num(el.kcal.value), protein: num(el.protein.value), carbs: num(el.carbs.value), fat: num(el.fat.value) };
     if (el.save.checked && !state.customFoods.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
-      state.customFoods.unshift({ ...entry });
+      const serving = num(el.serving.value);
+      state.customFoods.unshift({ ...entry, ...(serving > 0 ? { serving } : {}) });
     }
   }
   const list = state.entries[currentDay] || (state.entries[currentDay] = []);

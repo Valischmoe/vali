@@ -329,3 +329,8 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .recipe-items .empty { border: none; }
 #recipe-list .entry-main { padding: 8px 0; }
 .segmented.three button { white-space: nowrap; font-size: .88rem; padding: 8px 2px; }
+
+/* Menge + Einheit */
+.amount-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 10px; }
+.amount-row .unit-field[hidden] { display: none; }
+.amount-row:has(.unit-field[hidden]) { grid-template-columns: 1fr; }

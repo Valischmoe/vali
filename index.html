@@ -198,7 +198,10 @@
             </div>
             <button type="button" class="fav-btn" id="fav-btn" aria-pressed="false" title="Als Favorit merken">☆</button>
           </div>
-          <label><span id="amount-label">Menge (g / ml)</span><input type="number" id="food-amount" min="0.1" max="5000" step="any" value="100"></label>
+          <div class="amount-row">
+            <label class="amount-field"><span id="amount-label">Menge</span><input type="number" id="food-amount" min="0.1" max="5000" step="any" value="100" inputmode="decimal"></label>
+            <label class="unit-field" id="unit-wrap">Einheit<select id="food-unit"></select></label>
+          </div>
           <div class="chips" id="amount-chips"></div>
           <p class="preview" id="picked-preview"></p>
         </div>
@@ -225,6 +228,7 @@
           <label>Fett (g)<input type="number" name="fat" min="0" step="0.1"></label>
         </div>
         <label class="check"><input type="checkbox" name="save"> Als eigenes Lebensmittel speichern (Werte pro 100 g)</label>
+        <label id="serving-wrap" hidden>1 Portion = … g (optional)<input type="number" name="serving" min="1" max="2000" step="any" placeholder="z. B. 250"></label>
       </div>
 
       <p class="error" id="entry-error"></p>
