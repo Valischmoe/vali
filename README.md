@@ -6,7 +6,7 @@
 
 ### Einrichtung
 
-1. **WHOOP-App anlegen:** Im [WHOOP Developer Dashboard](https://developer-dashboard.whoop.com) anmelden und eine App erstellen.
+1. **WHOOP-App anlegen:** Auf [developer.whoop.com](https://developer.whoop.com/docs/developing/getting-started) das *Dashboard* öffnen, mit dem normalen WHOOP-Konto anmelden, ein Team anlegen (falls gefragt) und eine App erstellen.
    - Scope: `read:sleep` (und `offline`, falls es zur Auswahl steht)
    - Redirect URL, exakt so: `http://localhost:8000/callback`
    - Client ID und Client Secret bereithalten
